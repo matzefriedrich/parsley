@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  
 ## [unreleased]
 
+## [v1.8.0] - 2026-12-22
+
 ### Changed
 
 * Updates `github.com/matzefriedrich/cobra-extensions` from 0.10.0 to 0.11.0. [#105](https://github.com/matzefriedrich/parsley/pull/105)
