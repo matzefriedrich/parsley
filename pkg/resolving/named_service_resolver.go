@@ -3,6 +3,7 @@ package resolving
 import (
 	"context"
 
+	"github.com/matzefriedrich/parsley/internal/core"
 	"github.com/matzefriedrich/parsley/pkg/types"
 )
 
@@ -18,10 +19,22 @@ func CreateNamedServiceResolverActivatorFunc[T any]() NamedServiceResolverActiva
 			for _, service := range requiredServices {
 				s := service()
 				if s.Name() == name {
-					return Activate[T](ctx, resolver, s.ActivatorFunc())
+					return activateNamedService[T](ctx, resolver, s)
 				}
 			}
 			return nilInstance, types.NewResolverError("failed to resolve named service")
 		}
 	}
+}
+
+// activateNamedService resolves the registration of the named service, so that the instance is cached and disposed
+// according to its lifetime scope.
+func activateNamedService[T any](ctx context.Context, resolver types.Resolver, service types.NamedService[T]) (T, error) {
+	if registered, ok := service.(core.RegisteredService); ok {
+		instance, resolved, err := core.TryResolveAs[T](ctx, resolver, registered.Registration())
+		if resolved {
+			return instance, err
+		}
+	}
+	return Activate[T](ctx, resolver, service.ActivatorFunc())
 }
