@@ -86,6 +86,10 @@ type ServiceRegistry interface {
 
 	// SetTeardownOrder declares the lifecycle group teardown order, replacing any previously declared order. The order
 	// takes effect when a resolver is created (singleton services) or a scoped context is created (scoped services).
+	//
+	// The order applies within singleton services and within scoped services, but not across the two: they are disposed
+	// separately, by Resolver.Shutdown and by disposing the scope. Listing the group of a singleton service before the
+	// group of a scoped service does not dispose the singleton service first.
 	SetTeardownOrder(groups ...string)
 }
 

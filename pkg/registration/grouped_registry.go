@@ -15,6 +15,9 @@ type groupedRegistry struct {
 // InGroup returns a view of the given registry that assigns every service registered through it to the specified
 // lifecycle group. The view holds no registrations of its own; they are added to the given registry. Registering a
 // service through the view with a different lifecycle group results in a registry error.
+//
+// The view does not restrict lifetimes. A group may contain singleton and scoped services, but the teardown order does
+// not apply across the two, see ServiceRegistry.SetTeardownOrder.
 func InGroup(registry types.ServiceRegistry, group string) types.ServiceRegistry {
 	return &groupedRegistry{
 		ServiceRegistry: registry,

@@ -14,7 +14,8 @@ type scopedContextOptions struct {
 type ScopeOptionsFunc func(*scopedContextOptions)
 
 // WithTeardownOrder declares the lifecycle group teardown order for a scoped context. Empty group names are ignored
-// and duplicate group names keep their first occurrence position.
+// and duplicate group names keep their first occurrence position. The order applies to the scoped services of the
+// context only; singleton services are disposed separately by Resolver.Shutdown.
 func WithTeardownOrder(groups ...string) ScopeOptionsFunc {
 	return func(o *scopedContextOptions) {
 		o.teardownOrder = core.NormalizeTeardownOrder(groups)
