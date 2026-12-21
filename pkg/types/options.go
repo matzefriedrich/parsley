@@ -8,6 +8,7 @@ type registrationOptions struct {
 	lifecycleGroup    string
 	lifecycleGroupSet bool
 	multipleGroups    bool
+	providedInstance  bool
 }
 
 // LifecycleOption configures a service registration with lifecycle settings.
@@ -42,4 +43,22 @@ func ApplyLifecycleOptions(options ...LifecycleOption) (string, error) {
 		return "", NewRegistryError(ErrorMultipleLifecycleGroups)
 	}
 	return o.lifecycleGroup, nil
+}
+
+// AsProvidedInstance marks a registration that hands out an instance created by the caller. Such an instance is not
+// disposed when a resolve operation fails. This function supports internal infrastructure.
+func AsProvidedInstance() LifecycleOption {
+	return func(o *registrationOptions) {
+		o.providedInstance = true
+	}
+}
+
+// IsProvidedInstance reports whether the options contain AsProvidedInstance. This function supports internal
+// infrastructure.
+func IsProvidedInstance(options ...LifecycleOption) bool {
+	o := &registrationOptions{}
+	for _, apply := range options {
+		apply(o)
+	}
+	return o.providedInstance
 }
