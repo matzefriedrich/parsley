@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Added `registration.InGroup`, a view of a service registry that assigns every registration made through it to a
   lifecycle group, so the existing registration functions can be used with groups. [#91](https://github.com/matzefriedrich/parsley/issues/91)
 
+### Fixed
+
+* `bootstrap.RunParsleyApplication` now disposes scoped services before singleton services, so that scoped services can
+  still use their singleton dependencies during teardown. Lifecycle group ordering applies within each of the two.
+
 ## [v1.7.2] - 2026-10-21
 
 ### Fixed

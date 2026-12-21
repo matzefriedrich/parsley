@@ -101,3 +101,33 @@ func Test_RunParsleyApplication_teardown_honours_lifecycle_groups(t *testing.T) 
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"http", "db"}, history)
 }
+
+func Test_RunParsleyApplication_disposes_scoped_services_before_singletons(t *testing.T) {
+
+	// Arrange
+	history := make([]string, 0)
+
+	appFactory := func(resolver types.Resolver) bootstrap.Application {
+		return &testApp{
+			RunFunc: func(ctx context.Context) error {
+				_, err := resolving.ResolveRequiredServices[*orderedScopedService](ctx, resolver)
+				return err
+			},
+		}
+	}
+
+	// Act
+	err := bootstrap.RunParsleyApplication(t.Context(), appFactory, func(registry types.ServiceRegistry) error {
+		_ = registration.RegisterSingleton(registry, func() *orderedScopedService {
+			return &orderedScopedService{id: "singleton", history: &history}
+		})
+		_ = registration.RegisterScoped(registry, func() *orderedScopedService {
+			return &orderedScopedService{id: "scoped", history: &history}
+		})
+		return nil
+	})
+
+	// Assert
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"scoped", "singleton"}, history)
+}

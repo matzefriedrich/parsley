@@ -44,8 +44,9 @@ func RunParsleyApplication(cxt context.Context, appFactoryFunc any, configure ..
 	ctx := resolving.NewScopedContextWithOptions(cxt, resolving.WithTeardownOrder(registry.GetTeardownOrder()...))
 
 	defer func() {
-		_ = resolver.Shutdown(ctx)
+		// Scoped services may depend on singletons, so the scope is disposed first.
 		_ = resolving.DisposeScope(ctx)
+		_ = resolver.Shutdown(ctx)
 	}()
 
 	app, appErr := resolving.ResolveRequiredService[Application](ctx, resolver)
