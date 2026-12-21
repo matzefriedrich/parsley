@@ -27,7 +27,7 @@ Dependency injection in Go typically relies on constructor functions, which are 
 - **Registration Validation**: Ensures early detection of missing registrations or circular dependencies.
 - **Advanced Registrations**: Register multiple implementations for the same interface using named services or lists.
 - **Proxy and Mock Support**: Generate extensible proxy types and configurable mocks to streamline testing workflows.
-- **Resource Cleanup**: Automatically dispose singleton and scoped service instances implementing `Disposable` during application shutdown.
+- **Resource Cleanup**: Automatically dispose singleton and scoped service instances implementing `Disposable` during application shutdown. Services constructed by a failed resolve operation are disposed immediately.
 
 For a complete overview of features and capabilities, refer to the [Parsley documentation](https://matzefriedrich.github.io/parsley-docs/).
 

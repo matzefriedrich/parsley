@@ -32,5 +32,5 @@ func RegisterInstance[T any](registry types.ServiceRegistry, instance T) error {
 	if err != nil {
 		return err
 	}
-	return registry.Register(instanceFunc, types.LifetimeSingleton)
+	return registry.RegisterWithOptions(instanceFunc, types.LifetimeSingleton, types.AsProvidedInstance())
 }

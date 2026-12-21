@@ -2,6 +2,8 @@ package resolving
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"reflect"
 
 	"github.com/matzefriedrich/parsley/internal"
@@ -113,68 +115,115 @@ func (r *resolver) ResolveWithOptions(ctx context.Context, serviceType types.Ser
 		return nil, types.NewResolverError(types.ErrorServiceTypeNotRegistered, types.ForServiceTypeByName(serviceType.Name()))
 	}
 
+	resolution := core.NewResolution()
 	resolvedInstances := make([]any, 0)
 
 	for _, serviceRegistration := range serviceRegistrationList.Registrations() {
-
-		makeDependencyInfo := func(sr types.ServiceRegistration, consumer types.DependencyInfo) (types.DependencyInfo, error) {
-			instance, _ := r.globalInstances.TryResolveInstance(ctx, serviceRegistration)
-			err := detectCircularDependency(sr, consumer)
-			if err != nil {
-				return nil, err
-			}
-			return registration.NewDependencyInfo(sr, instance, consumer), nil
+		instance, failure := r.resolveRegistration(ctx, registry, serviceRegistration, resolution)
+		if failure != nil {
+			return nil, newResolutionError(ctx, resolution, failure)
 		}
-
-		resolverStack := internal.MakeStack[types.DependencyInfo]()
-
-		root, _ := makeDependencyInfo(serviceRegistration, nil)
-		stack := internal.MakeStack[types.DependencyInfo](root)
-		for stack.Any() {
-			next := stack.Pop()
-			resolverStack.Push(next)
-			requiredServices := next.RequiredServiceTypes()
-			for _, requiredService := range requiredServices {
-				requiredServiceRegistration, isRegistered := registry.TryGetSingleServiceRegistration(requiredService)
-				if !isRegistered {
-					return nil, types.NewResolverError(types.ErrorServiceTypeNotRegistered, types.ForServiceTypeByName(requiredService.Name()))
-				}
-				child, err := makeDependencyInfo(requiredServiceRegistration, next)
-				if err != nil {
-					return nil, types.NewResolverError(types.ErrorCannotBuildDependencyGraph, types.WithCause(err), types.ForServiceTypeByName(requiredService.Name()))
-				}
-				if child.HasInstance() { // skip traversal if instance is already present
-					continue
-				}
-				next.AddRequiredServiceInfo(child)
-				stack.Push(child)
-			}
-		}
-
-		instances := core.NewInstancesBag(r.globalInstances, types.LifetimeTransient, nil)
-
-		for resolverStack.Any() {
-
-			next := resolverStack.Pop()
-			nextRegistration := next.Registration()
-			instance, ok := instances.TryResolveInstance(ctx, nextRegistration)
-			if ok {
-				_ = next.SetInstance(instance)
-				continue
-			}
-
-			instance, err := next.CreateInstance(ctx)
-			if err != nil {
-				return nil, types.NewResolverError(types.ErrorCannotResolveService, types.WithCause(err), types.ForServiceTypeByName(next.ServiceTypeName()))
-			}
-
-			instances.KeepInstance(ctx, nextRegistration, instance)
-		}
-
-		resolvedInstances = append(resolvedInstances, root.Instance())
+		resolvedInstances = append(resolvedInstances, instance)
 	}
 
+	resolution.Commit()
 	return resolvedInstances, nil
+}
+
+// resolutionFailure describes why a service registration could not be resolved.
+type resolutionFailure struct {
+	message         string
+	cause           error
+	serviceTypeName string
+}
+
+// resolveRegistration builds the dependency graph of the given registration and instantiates it.
+func (r *resolver) resolveRegistration(ctx context.Context, registry types.ServiceRegistryAccessor, serviceRegistration types.ServiceRegistration, resolution *core.Resolution) (any, *resolutionFailure) {
+	// The error is always nil for the root, which has no consumer.
+	root, _ := r.makeDependencyInfo(ctx, serviceRegistration, serviceRegistration, nil, resolution)
+	resolverStack, failure := r.buildDependencyGraph(ctx, registry, root, resolution)
+	if failure != nil {
+		return nil, failure
+	}
+
+	instances := core.NewInstancesBag(r.globalInstances, types.LifetimeTransient, nil)
+	for resolverStack.Any() {
+		next := resolverStack.Pop()
+		if err := instantiate(ctx, instances, next, resolution); err != nil {
+			return nil, &resolutionFailure{message: types.ErrorCannotResolveService, cause: err, serviceTypeName: next.ServiceTypeName()}
+		}
+	}
+
+	return root.Instance(), nil
+}
+
+func (r *resolver) makeDependencyInfo(ctx context.Context, rootRegistration types.ServiceRegistration, dependencyRegistration types.ServiceRegistration, consumer types.DependencyInfo, resolution *core.Resolution) (types.DependencyInfo, error) {
+	instance, _ := r.globalInstances.TryResolveInstance(ctx, rootRegistration, resolution)
+	err := detectCircularDependency(dependencyRegistration, consumer)
+	if err != nil {
+		return nil, err
+	}
+	return registration.NewDependencyInfo(dependencyRegistration, instance, consumer), nil
+}
+
+// buildDependencyGraph traverses the dependencies of root and returns them in a stack that yields every dependency
+// before its consumer.
+func (r *resolver) buildDependencyGraph(ctx context.Context, registry types.ServiceRegistryAccessor, root types.DependencyInfo, resolution *core.Resolution) (internal.Stack[types.DependencyInfo], *resolutionFailure) {
+	resolverStack := internal.MakeStack[types.DependencyInfo]()
+	stack := internal.MakeStack[types.DependencyInfo](root)
+	for stack.Any() {
+		next := stack.Pop()
+		resolverStack.Push(next)
+		for _, requiredService := range next.RequiredServiceTypes() {
+			requiredServiceRegistration, isRegistered := registry.TryGetSingleServiceRegistration(requiredService)
+			if !isRegistered {
+				return nil, &resolutionFailure{message: types.ErrorServiceTypeNotRegistered, serviceTypeName: requiredService.Name()}
+			}
+			resolution.AddDependency(next.Registration(), requiredServiceRegistration)
+			child, err := r.makeDependencyInfo(ctx, root.Registration(), requiredServiceRegistration, next, resolution)
+			if err != nil {
+				return nil, &resolutionFailure{message: types.ErrorCannotBuildDependencyGraph, cause: err, serviceTypeName: requiredService.Name()}
+			}
+			if child.HasInstance() { // skip traversal if instance is already present
+				continue
+			}
+			next.AddRequiredServiceInfo(child)
+			stack.Push(child)
+		}
+	}
+	return resolverStack, nil
+}
+
+// instantiate assigns an instance to the given dependency, reusing a cached one if available.
+func instantiate(ctx context.Context, instances *core.InstanceBag, dependency types.DependencyInfo, resolution *core.Resolution) error {
+	dependencyRegistration := dependency.Registration()
+	cached, found := instances.TryResolveInstance(ctx, dependencyRegistration, resolution)
+	if found {
+		_ = dependency.SetInstance(cached)
+		return nil
+	}
+
+	instance, err := dependency.CreateInstance(ctx)
+	if err != nil {
+		return err
+	}
+
+	instances.KeepInstance(ctx, dependencyRegistration, instance, resolution)
+	return nil
+}
+
+// newResolutionError rolls back the failed resolve operation and creates the error to be returned. Disposal errors are
+// appended to the cause, so that they do not mask the original failure.
+func newResolutionError(ctx context.Context, resolution *core.Resolution, failure *resolutionFailure) error {
+	cause := failure.cause
+	if disposeErr := resolution.Rollback(ctx); disposeErr != nil {
+		if cause == nil {
+			cause = errors.New(failure.message)
+		}
+		cause = fmt.Errorf("%w (teardown errors: %w)", cause, disposeErr)
+	}
+	serviceTypeName := types.ForServiceTypeByName(failure.serviceTypeName)
+	return types.NewResolverError(failure.message, types.WithCause(cause), serviceTypeName)
 }
 
 func (r *resolver) Shutdown(ctx context.Context) error {

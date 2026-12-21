@@ -20,6 +20,7 @@ type serviceRegistration struct {
 	lifecycleGroup      string
 	hasErrorReturn      bool
 	hasContextParameter bool
+	providedInstance    bool
 }
 
 type typeInfo struct {
@@ -105,6 +106,11 @@ func (s *serviceRegistration) LifecycleGroup() string {
 	return s.lifecycleGroup
 }
 
+// IsProvidedInstance reports whether the registration hands out an instance created by the caller.
+func (s *serviceRegistration) IsProvidedInstance() bool {
+	return s.providedInstance
+}
+
 // LifetimeScope returns the lifetime scope of the service registration.
 func (s *serviceRegistration) LifetimeScope() types.LifetimeScope {
 	return s.lifetimeScope
@@ -143,7 +149,7 @@ func (s *serviceRegistration) String() string {
 
 // CreateServiceRegistration creates a service registration instance from the given activator function and lifetime scope.
 func CreateServiceRegistration(activatorFunc any, lifetimeScope types.LifetimeScope) (types.ServiceRegistrationSetup, error) {
-	return createServiceRegistration(activatorFunc, lifetimeScope, types.DefaultLifecycleGroup)
+	return CreateServiceRegistrationWithOptions(activatorFunc, lifetimeScope)
 }
 
 // CreateServiceRegistrationWithOptions creates a service registration instance applying the given lifecycle options.
@@ -152,10 +158,15 @@ func CreateServiceRegistrationWithOptions(activatorFunc any, lifetimeScope types
 	if err != nil {
 		return nil, err
 	}
-	return createServiceRegistration(activatorFunc, lifetimeScope, lifecycleGroup)
+	reg, err := createServiceRegistration(activatorFunc, lifetimeScope, lifecycleGroup)
+	if err != nil {
+		return nil, err
+	}
+	reg.providedInstance = types.IsProvidedInstance(options...)
+	return reg, nil
 }
 
-func createServiceRegistration(activatorFunc any, lifetimeScope types.LifetimeScope, lifecycleGroup string) (types.ServiceRegistrationSetup, error) {
+func createServiceRegistration(activatorFunc any, lifetimeScope types.LifetimeScope, lifecycleGroup string) (*serviceRegistration, error) {
 	value := reflect.ValueOf(activatorFunc)
 
 	info, err := core.ReflectFunctionInfoFrom(value)

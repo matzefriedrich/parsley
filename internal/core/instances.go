@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"maps"
 	"slices"
 	"sync"
 
@@ -12,15 +11,20 @@ import (
 type InstanceBag struct {
 	parent        *InstanceBag
 	instances     map[uint64]any
-	disposables   []*disposableRef
+	refs          map[uint64]*instanceRef
+	disposables   []*instanceRef
 	scope         types.LifetimeScope
 	teardownOrder []string
 	mu            sync.Mutex
 }
 
-type disposableRef struct {
+// instanceRef tracks a cached singleton or scoped instance.
+type instanceRef struct {
 	id       uint64
 	group    string
+	instance any
+	owner    *Resolution // the resolve operation that constructed the instance
+	shared   bool        // set once any other resolve operation has used the instance
 	disposed bool
 }
 
@@ -34,7 +38,8 @@ const (
 func NewGlobalInstanceBag(teardownOrder []string) *InstanceBag {
 	return &InstanceBag{
 		instances:     make(map[uint64]any),
-		disposables:   make([]*disposableRef, 0),
+		refs:          make(map[uint64]*instanceRef),
+		disposables:   make([]*instanceRef, 0),
 		scope:         types.LifetimeSingleton,
 		teardownOrder: copyTeardownOrder(teardownOrder),
 	}
@@ -42,19 +47,14 @@ func NewGlobalInstanceBag(teardownOrder []string) *InstanceBag {
 
 // NewInstancesBag Creates a new InstanceBag object.
 func NewInstancesBag(parent *InstanceBag, scope types.LifetimeScope, teardownOrder []string) *InstanceBag {
-	bag := &InstanceBag{
+	return &InstanceBag{
 		parent:        parent,
 		scope:         scope,
 		instances:     make(map[uint64]any),
-		disposables:   make([]*disposableRef, 0),
+		refs:          make(map[uint64]*instanceRef),
+		disposables:   make([]*instanceRef, 0),
 		teardownOrder: copyTeardownOrder(teardownOrder),
 	}
-	if parent != nil {
-		parent.mu.Lock()
-		maps.Copy(bag.instances, parent.instances)
-		parent.mu.Unlock()
-	}
-	return bag
 }
 
 func copyTeardownOrder(order []string) []string {
@@ -82,63 +82,75 @@ func NormalizeTeardownOrder(groups []string) []string {
 	return order
 }
 
-// TryResolveInstance attempts to locate an instance of a service identified by the given registration.
-func (b *InstanceBag) TryResolveInstance(ctx context.Context, registration types.ServiceRegistration) (any, bool) {
+// TryResolveInstance attempts to locate an instance of a service identified by the given registration. The bag, its
+// parent, and the scope of the context are searched in that order. Finding an instance constructed by a different
+// resolve operation marks it as shared, which excludes it from that operation's rollback.
+func (b *InstanceBag) TryResolveInstance(ctx context.Context, registration types.ServiceRegistration, resolution *Resolution) (any, bool) {
 	id := registration.Id()
-	b.mu.Lock()
-	instance, found := b.instances[id]
-	b.mu.Unlock()
-	if found {
-		return instance, true
-	}
-	scoped, hasParsleyContext := ctx.Value(ParsleyContext).(*InstanceBag)
-	if hasParsleyContext {
-		scoped.mu.Lock()
-		instance, found = scoped.instances[id]
-		scoped.mu.Unlock()
-		if found {
+	scoped, _ := ctx.Value(ParsleyContext).(*InstanceBag)
+	for _, bag := range []*InstanceBag{b, b.parent, scoped} {
+		if bag == nil {
+			continue
+		}
+		if instance, found := bag.lookup(id, resolution); found {
 			return instance, true
 		}
 	}
 	return nil, false
 }
 
+func (b *InstanceBag) lookup(id uint64, resolution *Resolution) (any, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	instance, found := b.instances[id]
+	if ref, tracked := b.refs[id]; tracked && ref.owner != resolution {
+		ref.shared = true
+	}
+	return instance, found
+}
+
 // KeepInstance stores an instance of a service based on the service's lifetime scope. Singleton instances are stored
 // at the appropriate singleton level in the hierarchy. Scoped instances are stored in the context-specified scope.
-// Transient instances are stored in the current instance bag.
-func (b *InstanceBag) KeepInstance(ctx context.Context, registration types.ServiceRegistration, instance any) {
-	id := registration.Id()
+// Transient instances are stored in the current instance bag. Singleton and scoped instances are recorded with the
+// given resolve operation, so that they can be rolled back if the operation fails.
+func (b *InstanceBag) KeepInstance(ctx context.Context, registration types.ServiceRegistration, instance any, resolution *Resolution) {
 	switch registration.LifetimeScope() {
 	case types.LifetimeSingleton:
 		if b.scope == types.LifetimeSingleton {
-			b.mu.Lock()
-			b.instances[id] = instance
-			if _, ok := instance.(types.Disposable); ok {
-				b.disposables = append(b.disposables, &disposableRef{id: id, group: registration.LifecycleGroup()})
-			}
-			b.mu.Unlock()
-		} else {
-			if b.parent != nil {
-				b.parent.KeepInstance(ctx, registration, instance)
-			}
+			b.track(registration, instance, resolution)
+		} else if b.parent != nil {
+			b.parent.KeepInstance(ctx, registration, instance, resolution)
 		}
 	case types.LifetimeScoped:
 		scoped, hasParsleyContext := ctx.Value(ParsleyContext).(*InstanceBag)
 		if hasParsleyContext {
-			scoped.mu.Lock()
-			scoped.instances[id] = instance
-			if _, ok := instance.(types.Disposable); ok {
-				scoped.disposables = append(scoped.disposables, &disposableRef{id: id, group: registration.LifecycleGroup()})
-			}
-			scoped.mu.Unlock()
+			scoped.track(registration, instance, resolution)
 		}
 	case types.LifetimeTransient:
 		fallthrough
 	default:
 		b.mu.Lock()
-		b.instances[id] = instance
+		b.instances[registration.Id()] = instance
 		b.mu.Unlock()
 	}
+}
+
+func (b *InstanceBag) track(registration types.ServiceRegistration, instance any, resolution *Resolution) {
+	ref := &instanceRef{
+		id:       registration.Id(),
+		group:    registration.LifecycleGroup(),
+		instance: instance,
+		owner:    resolution,
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.instances[ref.id] = instance
+	b.refs[ref.id] = ref
+	if _, ok := instance.(types.Disposable); ok {
+		b.disposables = append(b.disposables, ref)
+	}
+	resolution.record(b, ref, registration)
 }
 
 // Dispose disposes the tracked disposable instances. When a teardown order is declared, instances are disposed group
@@ -150,23 +162,27 @@ func (b *InstanceBag) Dispose(ctx context.Context) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	errs := disposeRefs(ctx, disposalOrder(b.teardownOrder, b.disposables))
+	if len(errs) > 0 {
+		return types.NewResolverError("failed to dispose one or more services", types.WithAggregatedCause(errs...))
+	}
+	return nil
+}
+
+func disposeRefs(ctx context.Context, refs []*instanceRef) []error {
 	var errs []error
-	for _, ref := range disposalOrder(b.teardownOrder, b.disposables) {
+	for _, ref := range refs {
 		if ref.disposed {
 			continue
 		}
-		if disposable, ok := b.instances[ref.id].(types.Disposable); ok {
-			err := disposable.Dispose(ctx)
-			if err != nil {
+		if disposable, ok := ref.instance.(types.Disposable); ok {
+			if err := disposable.Dispose(ctx); err != nil {
 				errs = append(errs, err)
 			}
 			ref.disposed = true
 		}
 	}
-	if len(errs) > 0 {
-		return types.NewResolverError("failed to dispose one or more services", types.WithAggregatedCause(errs...))
-	}
-	return nil
+	return errs
 }
 
 // disposalOrder computes the disposal order over the given disposables, assuming teardownOrder is normalized (see
@@ -175,9 +191,9 @@ func (b *InstanceBag) Dispose(ctx context.Context) error {
 // members are appended in reverse resolution order; a "default" pass collects explicit DefaultLifecycleGroup members
 // together with members of any group not listed in the order, and is placed at the "default" position (its declared
 // position, or last when "default" is not listed).
-func disposalOrder(teardownOrder []string, disposables []*disposableRef) []*disposableRef {
+func disposalOrder(teardownOrder []string, disposables []*instanceRef) []*instanceRef {
 	if len(teardownOrder) == 0 {
-		order := make([]*disposableRef, 0, len(disposables))
+		order := make([]*instanceRef, 0, len(disposables))
 		for i := len(disposables) - 1; i >= 0; i-- {
 			order = append(order, disposables[i])
 		}
@@ -187,7 +203,7 @@ func disposalOrder(teardownOrder []string, disposables []*disposableRef) []*disp
 	if needsDefaultPass(disposables, sequence) {
 		sequence = append(sequence, types.DefaultLifecycleGroup)
 	}
-	order := make([]*disposableRef, 0, len(disposables))
+	order := make([]*instanceRef, 0, len(disposables))
 	for _, group := range sequence {
 		for i := len(disposables) - 1; i >= 0; i-- {
 			ref := disposables[i]
@@ -201,7 +217,7 @@ func disposalOrder(teardownOrder []string, disposables []*disposableRef) []*disp
 
 // matchesGroup reports whether the given disposable ref is disposed during the pass for group: explicit members of
 // the group, or — during the "default" pass — members of the explicit DefaultLifecycleGroup and of any unlisted group.
-func matchesGroup(ref *disposableRef, group string, sequence []string) bool {
+func matchesGroup(ref *instanceRef, group string, sequence []string) bool {
 	if group == types.DefaultLifecycleGroup {
 		return isDefaultMatch(ref.group, sequence)
 	}
@@ -222,7 +238,7 @@ func isDefaultMatch(group string, sequence []string) bool {
 
 // needsDefaultPass reports whether a "default" pass has to be appended to the disposal sequence: a ref whose group is
 // handled by the "default" pass exists while "default" is not yet part of the sequence.
-func needsDefaultPass(disposables []*disposableRef, sequence []string) bool {
+func needsDefaultPass(disposables []*instanceRef, sequence []string) bool {
 	if slices.Contains(sequence, types.DefaultLifecycleGroup) {
 		return false
 	}

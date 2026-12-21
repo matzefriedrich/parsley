@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  
 ## [unreleased]
 
+### Changed
+
+* A failed resolve operation now disposes the singleton services it has constructed, in reverse resolution order (or the
+  declared lifecycle group order), and removes them from the cache. Scoped services that depend on them are disposed as
+  well. Instances resolved by earlier operations and instances registered via `RegisterInstance` or `WithInstance` are
+  not affected. Disposal errors are appended to the cause of the returned error.
+  [#92](https://github.com/matzefriedrich/parsley/issues/92)
+
 ## [v1.8.0] - 2026-12-22
 
 ### Changed
