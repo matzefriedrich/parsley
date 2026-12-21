@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  
 ## [unreleased]
 
-### Changed
+## [v1.9.0] - 2026-12-22
+
+### Added
 
 * A failed resolve operation now disposes the singleton services it has constructed, in reverse resolution order (or the
   declared lifecycle group order), and removes them from the cache. Scoped services that depend on them are disposed as
