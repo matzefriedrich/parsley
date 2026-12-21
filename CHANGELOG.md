@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  
 ## [unreleased]
 
+### Fixed
+
+* Instances obtained through `features.Lazy[T]` or a named service resolver are now disposed according to the lifetime
+  scope and lifecycle group of their registration. The lifetime passed to `RegisterLazy` applies to the created instance
+  too. [#109](https://github.com/matzefriedrich/parsley/issues/109)
+* Resolving a named singleton or scoped service by name now returns the cached instance, which is the same one that
+  resolving by service type yields. Instances returned by `resolving.Activate` remain owned by the caller.
+
 ## [v1.9.0] - 2026-12-22
 
 ### Added

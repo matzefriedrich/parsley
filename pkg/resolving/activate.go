@@ -9,6 +9,7 @@ import (
 
 // Activate attempts to create and return an instance of the requested type using the provided resolver.
 // Use this method to instantiate service objects of unregistered types. The specified activator function can have parameters to demand service instances for registered service types.
+// The returned instance is not tracked for disposal; it is owned by the caller.
 func Activate[T any](ctx context.Context, resolver types.Resolver, activatorFunc any, options ...types.ResolverOptionsFunc) (T, error) {
 
 	var nilInstance T

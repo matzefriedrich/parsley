@@ -53,6 +53,11 @@ func (g *groupedRegistry) RegisterModuleIf(condition bool, modules ...types.Modu
 	return g.RegisterModule(modules...)
 }
 
+// CreateLinkedRegistry creates an empty linked registry which assigns its registrations to the same lifecycle group.
+func (g *groupedRegistry) CreateLinkedRegistry() types.ServiceRegistry {
+	return InGroup(g.ServiceRegistry.CreateLinkedRegistry(), g.group)
+}
+
 // CreateScope creates a scoped registry which assigns its registrations to the same lifecycle group.
 func (g *groupedRegistry) CreateScope() types.ServiceRegistry {
 	scope := g.ServiceRegistry.CreateScope()
