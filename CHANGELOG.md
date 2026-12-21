@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  
 ## [unreleased]
 
+## [v1.9.1] - 2026-12-22
+
 ### Fixed
 
 * Instances obtained through `features.Lazy[T]` or a named service resolver are now disposed according to the lifetime
